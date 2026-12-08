@@ -29,3 +29,8 @@ experiments/**/__pycache__/
 experiments/training/checkpoints/
 experiments/training/output/
 experiments/training/*.gguf
+
+# Secrets: API keys live in a local .env, never in git
+.env
+.env.*
+!.env.example
