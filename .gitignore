@@ -34,3 +34,6 @@ experiments/training/*.gguf
 .env
 .env.*
 !.env.example
+
+# Local editor settings
+.vscode/
