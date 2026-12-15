@@ -11,6 +11,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.util.Log
+import com.redactame.llm.LlamaNative
 
 /**
  * A throwaway developer harness for Milestone 1: it links to keyboard settings, opens
@@ -22,6 +24,8 @@ class SetupActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        
+        Log.i("Redactame", LlamaNative.greeting())
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
