@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.util.Log
 import com.redactame.llm.LlamaNative
+import java.io.File
 
 /**
  * A throwaway developer harness for Milestone 1: it links to keyboard settings, opens
@@ -24,8 +25,13 @@ class SetupActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
-        Log.i("Redactame", LlamaNative.systemInfo())
+
+        Thread {
+            val path = File(filesDir, "v4-q4.gguf").absolutePath
+            val ok = LlamaNative.loadModel(path, 1024, 6)
+            Log.i("Redactame", "loaded=$ok ${LlamaNative.modelInfo()}")
+            LlamaNative.unload()
+        }.start()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
