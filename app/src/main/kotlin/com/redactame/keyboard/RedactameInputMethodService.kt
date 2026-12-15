@@ -55,6 +55,12 @@ class RedactameInputMethodService : InputMethodService() {
     private var recognitionJob: Job? = null
     private var rewriteJob: Job? = null
     private var lastSpaceAt = 0L
+    private var searchQuery: String? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        EmojiData.load(this)
+    }
 
     override fun onCreateInputView(): View {
         target = Language.entries.firstOrNull { it.code == prefs.getString(KEY_TARGET, null) } ?: Language.SPANISH
@@ -65,6 +71,12 @@ class RedactameInputMethodService : InputMethodService() {
                 target = language
                 prefs.edit().putString(KEY_TARGET, language.code).apply()
             }
+            emoji.onEmoji = ::typeEmoji
+            emoji.onBackspace = { currentInputConnection?.let(::deleteBackward) }
+            emoji.onBack = { inputView.showKeys() }
+            emoji.onSearch = ::startEmojiSearch
+            search.onBack = ::stopEmojiSearch
+            search.onPick = ::typeEmoji
             toolbar.onRewrite = ::handleRewriteRequested
             toolbar.onDictate = ::handleDictateRequested
             preview.onInsert = ::insertPendingRewrite
@@ -103,6 +115,7 @@ class RedactameInputMethodService : InputMethodService() {
     }
 
     private fun resetPanels() {
+        searchQuery = null
         recognitionJob?.cancel()
         rewriteJob?.cancel()
         pendingRewrite = null
@@ -167,6 +180,10 @@ class RedactameInputMethodService : InputMethodService() {
     // --- Typing ------------------------------------------------------------------------
 
     private fun handleKeyAction(action: KeyAction) {
+        if (searchQuery != null) {
+            typeInSearch(action)
+            return
+        }
         val ic = currentInputConnection ?: return
         if (action !is KeyAction.Space) lastSpaceAt = 0L
         when (action) {
@@ -179,7 +196,10 @@ class RedactameInputMethodService : InputMethodService() {
                 ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
                 ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
             }
-            KeyAction.ShowEmoji -> Unit
+            KeyAction.ShowEmoji -> {
+                EmojiData.load(this) { }
+                inputView.showEmoji()
+            }
             KeyAction.PickKeyboard ->
                 (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
         }
@@ -217,6 +237,37 @@ class RedactameInputMethodService : InputMethodService() {
         } else {
             ic.performEditorAction(action)
         }
+    }
+
+    // --- Emoji ---------------------------------------------------------------------------
+
+    private fun typeEmoji(emoji: String) {
+        currentInputConnection?.commitText(emoji, 1)
+        updateAutoShift()
+    }
+
+    private fun startEmojiSearch() {
+        searchQuery = ""
+        inputView.showEmojiSearch()
+    }
+
+    private fun stopEmojiSearch() {
+        searchQuery = null
+        inputView.showEmoji()
+        updateAutoShift()
+    }
+
+    /** While searching, the keys edit the search text instead of the field. */
+    private fun typeInSearch(action: KeyAction) {
+        val query = searchQuery ?: return
+        val next = when (action) {
+            is KeyAction.Text -> query + action.value
+            KeyAction.Space -> if (query.isEmpty() || query.endsWith(" ")) query else "$query "
+            KeyAction.Backspace -> query.dropLast(1)
+            else -> return
+        }
+        searchQuery = next
+        inputView.search.update(next, EmojiData.search(next))
     }
 
     /** Shift turns on by itself at the start of a sentence, when the field asks for capitals. */

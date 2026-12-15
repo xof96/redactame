@@ -14,6 +14,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.redactame.keyboard.EmojiData
 import com.redactame.keyboard.EnterKind
 import com.redactame.keyboard.FieldKind
 import com.redactame.keyboard.KeyboardPage
@@ -87,6 +88,11 @@ class SetupActivity : Activity() {
             when (intent.getStringExtra("page")) {
                 "symbols" -> view.keys.configure(KeyboardPage.SYMBOLS, FieldKind.TEXT, EnterKind.NEWLINE)
                 "more" -> view.keys.configure(KeyboardPage.MORE_SYMBOLS, FieldKind.TEXT, EnterKind.NEWLINE)
+                "emoji" -> EmojiData.load(this) { view.showEmoji() }
+                "search" -> EmojiData.load(this) {
+                    view.showEmojiSearch()
+                    view.search.update("coraz", EmojiData.search("coraz"))
+                }
             }
             screen.addView(view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
