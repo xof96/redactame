@@ -4,49 +4,35 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
-import android.util.Log
-import android.os.SystemClock
-import com.redactame.domain.model.Language
-import com.redactame.domain.model.RewriteRequest
-import com.redactame.domain.model.RewriteStyle
-import com.redactame.domain.model.SourceLanguage
-import com.redactame.domain.model.TargetLanguage
-import com.redactame.llm.LlamaCppRewriteEngine
+import com.redactame.keyboard.EnterKind
+import com.redactame.keyboard.FieldKind
+import com.redactame.keyboard.KeyboardPage
+import com.redactame.keyboard.KeyboardTheme
+import com.redactame.keyboard.RedactameInputView
 import java.io.File
 
 /**
- * A throwaway developer harness for Milestone 1: it links to keyboard settings, opens
- * the input-method picker, and offers a text field to type into. It is built with plain
- * Views on purpose — the real settings UI (default language, style) will be Compose in a
- * later milestone, and there is no reason to pull in the Compose toolchain yet.
+ * A plain setup screen for the developer builds: it links to the keyboard settings, opens the
+ * keyboard picker, shows whether the on-device model is installed, and offers a text field to try
+ * the keyboard in. The real settings UI (default language, style) comes later.
  */
 class SetupActivity : Activity() {
 
+    private lateinit var modelStatus: TextView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        Thread {
-            val engine = LlamaCppRewriteEngine(File(filesDir, "v4-q4.gguf"))
-            val cases = listOf(
-                RewriteRequest("coucou Loïc, je te confirme le dossier pour vendredi",
-                    SourceLanguage.Known(Language.FRENCH), TargetLanguage.Fixed(Language.SPANISH), RewriteStyle.PROFESSIONAL),
-                RewriteRequest("oye eh este mañana no puedo ir a la reunión de las 10 porque tengo dentista pero si quieres nos vemos en la tarde como a las 4 o 5",
-                    SourceLanguage.Auto, TargetLanguage.Fixed(Language.ENGLISH), RewriteStyle.PROFESSIONAL),
-            )
-            for (case in cases) {
-                val t0 = SystemClock.elapsedRealtime()
-                val result = kotlinx.coroutines.runBlocking { engine.rewrite(case) }
-                Log.i("Redactame", "result=$result in ${SystemClock.elapsedRealtime() - t0} ms")
-            }
-            engine.release()
-        }.start()
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -55,41 +41,71 @@ class SetupActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "Redactame — Milestone 1"
-            textSize = 22f
+            text = "Redactame"
+            textSize = 24f
         })
 
         root.addView(TextView(this).apply {
             text = buildString {
-                appendLine("1. Enable Redactame in keyboard settings.")
-                appendLine("2. Tap a text field and switch to the Redactame keyboard.")
-                append("3. Try typing below.")
+                appendLine("1. Activa Redactame en los ajustes de teclado.")
+                appendLine("2. Toca un campo de texto y elige el teclado Redactame.")
+                append("3. Escribe, y usa Redactar para pulir el texto con el modelo del teléfono.")
             }
-            setPadding(0, dp(12), 0, dp(16))
+            setPadding(0, dp(12), 0, dp(12))
         })
 
+        modelStatus = TextView(this).apply { setPadding(0, 0, 0, dp(12)) }
+        root.addView(modelStatus)
+
         root.addView(Button(this).apply {
-            text = "Open keyboard settings"
+            text = "Abrir ajustes de teclado"
             setOnClickListener { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
         })
 
         root.addView(Button(this).apply {
-            text = "Switch keyboard"
+            text = "Cambiar de teclado"
             setOnClickListener {
-                (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
-                    .showInputMethodPicker()
+                (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
             }
         })
 
         root.addView(EditText(this).apply {
-            hint = "Tap here and type with Redactame"
+            hint = "Toca aquí y escribe con Redactame"
+            minLines = 4
+            gravity = Gravity.TOP
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                 topMargin = dp(16)
             }
         })
 
-        setContentView(root)
+        val screen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        screen.addView(ScrollView(this).apply { addView(root) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        // Development aid: draws the keyboard inside this screen, for screenshots over adb
+        // (the system does not let adb switch the active keyboard).
+        if (intent.getBooleanExtra("embed_keyboard", false)) {
+            val view = RedactameInputView(this, KeyboardTheme.from(this))
+            when (intent.getStringExtra("page")) {
+                "symbols" -> view.keys.configure(KeyboardPage.SYMBOLS, FieldKind.TEXT, EnterKind.NEWLINE)
+                "more" -> view.keys.configure(KeyboardPage.MORE_SYMBOLS, FieldKind.TEXT, EnterKind.NEWLINE)
+            }
+            screen.addView(view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        setContentView(screen)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val model = File(filesDir, MODEL_FILE)
+        modelStatus.text = if (model.isFile) {
+            "Modelo instalado: ${model.length() / (1024 * 1024)} MB"
+        } else {
+            "Falta el modelo $MODEL_FILE en la carpeta privada de la app."
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val MODEL_FILE = "v4-q4.gguf"
+    }
 }
