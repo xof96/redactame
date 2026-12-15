@@ -25,7 +25,7 @@ class SetupActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         
-        Log.i("Redactame", LlamaNative.greeting())
+        Log.i("Redactame", LlamaNative.systemInfo())
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

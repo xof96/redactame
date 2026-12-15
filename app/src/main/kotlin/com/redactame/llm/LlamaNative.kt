@@ -6,4 +6,6 @@ object LlamaNative {
     }
 
     external fun greeting(): String
+    
+    external fun systemInfo(): String
 }
