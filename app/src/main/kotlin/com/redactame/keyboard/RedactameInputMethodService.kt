@@ -7,13 +7,15 @@ import android.view.View
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.widget.Toast
+import java.io.File
 import com.redactame.domain.application.RewriteText
 import com.redactame.domain.engine.SpeechRecognitionEngine
-import com.redactame.domain.fake.FakeTextRewriteEngine
 import com.redactame.domain.model.Language
+import com.redactame.domain.model.RewriteError
 import com.redactame.domain.model.RewriteResult
 import com.redactame.domain.model.RewriteStyle
 import com.redactame.domain.model.SpeechEvent
+import com.redactame.llm.LlamaCppRewriteEngine
 import com.redactame.permission.MicrophonePermission
 import com.redactame.permission.RequestMicrophonePermissionActivity
 import com.redactame.speech.AndroidSpeechRecognitionEngine
@@ -33,7 +35,8 @@ import kotlinx.coroutines.launch
 class RedactameInputMethodService : InputMethodService() {
 
     // Wired directly for now; moves behind a composition root / DI seam as wiring grows.
-    private val rewriteText = RewriteText(FakeTextRewriteEngine())
+    private val engine by lazy { LlamaCppRewriteEngine(File(filesDir, MODEL_FILE)) }
+    private val rewriteText by lazy { RewriteText(engine) }
     private val speechEngine: SpeechRecognitionEngine by lazy { AndroidSpeechRecognitionEngine(this) }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -41,6 +44,7 @@ class RedactameInputMethodService : InputMethodService() {
     private lateinit var inputView: RedactameInputView
     private var pendingRewrite: String? = null
     private var recognitionJob: Job? = null
+    private var rewriteJob: Job? = null
 
     override fun onCreateInputView(): View {
         inputView = RedactameInputView(this).apply {
@@ -56,6 +60,7 @@ class RedactameInputMethodService : InputMethodService() {
 
     override fun onDestroy() {
         scope.cancel()
+        engine.release()
         super.onDestroy()
     }
 
@@ -79,7 +84,8 @@ class RedactameInputMethodService : InputMethodService() {
         val ic = currentInputConnection ?: return
         val text = currentText(ic)
         if (text.isBlank()) return
-        scope.launch { rewriteAndPreview(text, target) }
+        rewriteJob?.cancel()
+        rewriteJob = scope.launch { rewriteAndPreview(text, target) }
     }
 
     // --- Dictation ---------------------------------------------------------------------
@@ -99,7 +105,10 @@ class RedactameInputMethodService : InputMethodService() {
             speechEngine.recognize(SPEECH_LANGUAGE).collect { event ->
                 when (event) {
                     is SpeechEvent.PartialTranscript -> inputView.updateDictation(event.text)
-                    is SpeechEvent.FinalTranscript -> rewriteAndPreview(event.text, target)
+                    is SpeechEvent.FinalTranscript -> {
+                        rewriteJob?.cancel()
+                        rewriteJob = scope.launch { rewriteAndPreview(event.text, target) }
+                    }
                     is SpeechEvent.Failed -> {
                         toast("Couldn't hear you (${event.error.name}).")
                         inputView.showKeyboard()
@@ -126,12 +135,16 @@ class RedactameInputMethodService : InputMethodService() {
     // --- Shared rewrite -> preview -----------------------------------------------------
 
     private suspend fun rewriteAndPreview(text: String, target: Language) {
+        toast("Redactando…")
         when (val result = rewriteText(text, target, RewriteStyle.PROFESSIONAL)) {
             is RewriteResult.Success -> {
                 pendingRewrite = result.text
                 inputView.showPreview(result.text)
             }
-            is RewriteResult.Failure -> inputView.showKeyboard()
+            is RewriteResult.Failure -> {
+                toast(errorMessage(result.error))
+                inputView.showKeyboard()
+            }
         }
     }
 
@@ -145,7 +158,16 @@ class RedactameInputMethodService : InputMethodService() {
         inputView.showKeyboard()
     }
 
+    private fun errorMessage(error: RewriteError): String = when (error) {
+        RewriteError.EMPTY_INPUT -> "No hay texto para redactar."
+        RewriteError.INPUT_TOO_LONG -> "El texto es demasiado largo. Redacta por partes."
+        RewriteError.ENGINE_UNAVAILABLE -> "No se pudo cargar el modelo."
+        RewriteError.TIMEOUT -> "Tardó demasiado. Inténtalo de nuevo."
+        RewriteError.UNKNOWN -> "No pude redactarlo. Inténtalo de nuevo."
+    }
+
     private fun dismissPreview() {
+        rewriteJob?.cancel()
         pendingRewrite = null
         inputView.showKeyboard()
     }
@@ -174,6 +196,7 @@ class RedactameInputMethodService : InputMethodService() {
 
     private companion object {
         const val MAX_TEXT = 100_000
+        const val MODEL_FILE = "v4-q4.gguf"
 
         // TODO: make the spoken language configurable; assume Spanish for now.
         val SPEECH_LANGUAGE = Language.SPANISH

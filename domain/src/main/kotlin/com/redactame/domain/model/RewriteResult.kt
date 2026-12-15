@@ -18,6 +18,9 @@ sealed interface RewriteResult {
 
 enum class RewriteError {
     EMPTY_INPUT,
+
+    /** The text does not fit in what the engine can read in one go. */
+    INPUT_TOO_LONG,
     ENGINE_UNAVAILABLE,
     TIMEOUT,
     UNKNOWN,

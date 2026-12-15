@@ -12,7 +12,13 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.util.Log
-import com.redactame.llm.LlamaNative
+import android.os.SystemClock
+import com.redactame.domain.model.Language
+import com.redactame.domain.model.RewriteRequest
+import com.redactame.domain.model.RewriteStyle
+import com.redactame.domain.model.SourceLanguage
+import com.redactame.domain.model.TargetLanguage
+import com.redactame.llm.LlamaCppRewriteEngine
 import java.io.File
 
 /**
@@ -27,16 +33,19 @@ class SetupActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         Thread {
-            val path = File(filesDir, "v4-q4.gguf").absolutePath
-            val ok = LlamaNative.loadModel(path, 2048, 6)
-            Log.i("Redactame", "loaded=$ok ${LlamaNative.modelInfo()}")
-            val head = "<|im_start|>system\nTranslate the user text to French. Output only the translation.<|im_end|>\n<|im_start|>user\n"
-            val tail = "<|im_end|>\n<|im_start|>assistant\n"
-            for (text in listOf("hola, mañana te confirmo la reunión del jueves 😀", "gracias por todo, nos vemos el viernes")) {
-                val answer = LlamaNative.generate(head + text + tail, 100)
-                Log.i("Redactame", "answer=$answer | ${LlamaNative.lastTimings()}")
+            val engine = LlamaCppRewriteEngine(File(filesDir, "v4-q4.gguf"))
+            val cases = listOf(
+                RewriteRequest("coucou Loïc, je te confirme le dossier pour vendredi",
+                    SourceLanguage.Known(Language.FRENCH), TargetLanguage.Fixed(Language.SPANISH), RewriteStyle.PROFESSIONAL),
+                RewriteRequest("oye eh este mañana no puedo ir a la reunión de las 10 porque tengo dentista pero si quieres nos vemos en la tarde como a las 4 o 5",
+                    SourceLanguage.Auto, TargetLanguage.Fixed(Language.ENGLISH), RewriteStyle.PROFESSIONAL),
+            )
+            for (case in cases) {
+                val t0 = SystemClock.elapsedRealtime()
+                val result = kotlinx.coroutines.runBlocking { engine.rewrite(case) }
+                Log.i("Redactame", "result=$result in ${SystemClock.elapsedRealtime() - t0} ms")
             }
-            LlamaNative.unload()
+            engine.release()
         }.start()
 
         val root = LinearLayout(this).apply {
