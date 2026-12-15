@@ -44,7 +44,9 @@ class RedactameInputView(context: Context, val theme: KeyboardTheme) : FrameLayo
 
         ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
             val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-            view.updatePadding(bottom = navBottom + dp(10))
+            // Gboard leaves about 61 dp between the last row and the screen edge. Without enough
+            // room the keyboard-switcher button the system draws there touches the Enter key.
+            view.updatePadding(bottom = maxOf(navBottom + dp(10), dp(MIN_BOTTOM_DP)))
             insets
         }
     }
@@ -104,6 +106,10 @@ class RedactameInputView(context: Context, val theme: KeyboardTheme) : FrameLayo
         (this.keys.layoutParams as LayoutParams).topMargin = keysTop
         (body.layoutParams as LayoutParams).height = this.keys.totalHeightPx + keysTop
         body.requestLayout()
+    }
+
+    private companion object {
+        const val MIN_BOTTOM_DP = 52
     }
 
     private fun visible(on: Boolean) = if (on) View.VISIBLE else View.GONE
