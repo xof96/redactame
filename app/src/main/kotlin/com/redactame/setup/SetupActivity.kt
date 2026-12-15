@@ -28,8 +28,14 @@ class SetupActivity : Activity() {
 
         Thread {
             val path = File(filesDir, "v4-q4.gguf").absolutePath
-            val ok = LlamaNative.loadModel(path, 1024, 6)
+            val ok = LlamaNative.loadModel(path, 2048, 6)
             Log.i("Redactame", "loaded=$ok ${LlamaNative.modelInfo()}")
+            val head = "<|im_start|>system\nTranslate the user text to French. Output only the translation.<|im_end|>\n<|im_start|>user\n"
+            val tail = "<|im_end|>\n<|im_start|>assistant\n"
+            for (text in listOf("hola, mañana te confirmo la reunión del jueves 😀", "gracias por todo, nos vemos el viernes")) {
+                val answer = LlamaNative.generate(head + text + tail, 100)
+                Log.i("Redactame", "answer=$answer | ${LlamaNative.lastTimings()}")
+            }
             LlamaNative.unload()
         }.start()
 

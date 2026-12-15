@@ -1,5 +1,11 @@
 #include <jni.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <string>
+#include <vector>
+
 #include "llama.h"
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -13,8 +19,16 @@ Java_com_redactame_llm_LlamaNative_systemInfo(JNIEnv *env, jobject /* this */) {
     return env->NewStringUTF(llama_print_system_info());
 }
 
+// One model and one context for the whole process. Kotlin serializes the calls.
 static llama_model *g_model = nullptr;
 static llama_context *g_ctx = nullptr;
+
+// Tokens whose attention state is currently stored in the context's memory. The next request
+// reuses the longest common prefix (the fixed instructions), so only the new text is read.
+static std::vector<llama_token> g_cachedTokens;
+
+static std::atomic<bool> g_cancel{false};
+static std::string g_lastTimings = "n/a";
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_redactame_llm_LlamaNative_loadModel(JNIEnv *env, jobject, jstring path, jint nCtx, jint nThreads) {
@@ -31,6 +45,7 @@ Java_com_redactame_llm_LlamaNative_loadModel(JNIEnv *env, jobject, jstring path,
 
     llama_context_params params = llama_context_default_params();
     params.n_ctx = nCtx;
+    params.n_batch = nCtx;
     params.n_threads = nThreads;
     params.n_threads_batch = nThreads;
     g_ctx = llama_init_from_model(g_model, params);
@@ -39,6 +54,7 @@ Java_com_redactame_llm_LlamaNative_loadModel(JNIEnv *env, jobject, jstring path,
         g_model = nullptr;
         return JNI_FALSE;
     }
+    g_cachedTokens.clear();
     return JNI_TRUE;
 }
 
@@ -46,6 +62,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_redactame_llm_LlamaNative_unload(JNIEnv *, jobject) {
     if (g_ctx) { llama_free(g_ctx); g_ctx = nullptr; }
     if (g_model) { llama_model_free(g_model); g_model = nullptr; }
+    g_cachedTokens.clear();
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -55,4 +72,108 @@ Java_com_redactame_llm_LlamaNative_modelInfo(JNIEnv *env, jobject) {
     llama_model_desc(g_model, desc, sizeof(desc));
     std::string info = std::string(desc) + ", params=" + std::to_string(llama_model_n_params(g_model));
     return env->NewStringUTF(info.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_redactame_llm_LlamaNative_cancel(JNIEnv *, jobject) {
+    g_cancel = true;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_redactame_llm_LlamaNative_lastTimings(JNIEnv *env, jobject) {
+    return env->NewStringUTF(g_lastTimings.c_str());
+}
+
+static double elapsedMs(std::chrono::steady_clock::time_point since) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
+}
+
+// Text travels as UTF-8 byte arrays in both directions. JNI's own string functions use a
+// "modified" UTF-8 that breaks emojis, and an answer cut in the middle of a character would
+// abort the app.
+//
+// Returns null when the prompt does not fit in the context window.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_redactame_llm_LlamaNative_generateBytes(JNIEnv *env, jobject, jbyteArray prompt, jint maxTokens) {
+    if (!g_ctx) return env->NewByteArray(0);
+    const llama_vocab *vocab = llama_model_get_vocab(g_model);
+    llama_memory_t memory = llama_get_memory(g_ctx);
+    g_cancel = false;
+    auto startedAt = std::chrono::steady_clock::now();
+
+    jsize length = env->GetArrayLength(prompt);
+    std::string text(length, '\0');
+    env->GetByteArrayRegion(prompt, 0, length, reinterpret_cast<jbyte *>(text.data()));
+
+    std::vector<llama_token> tokens(text.size() + 16);
+    int count = llama_tokenize(vocab, text.c_str(), (int) text.size(),
+                               tokens.data(), (int) tokens.size(),
+                               /*add_special=*/false, /*parse_special=*/true);
+    if (count < 0) return nullptr;
+    tokens.resize(count);
+
+    const int room = (int) llama_n_ctx(g_ctx) - count;
+    if (room < 16) return nullptr;
+    maxTokens = std::min((int) maxTokens, room);
+
+    // Keep the memory of the shared prefix and forget the rest. At least one token must be
+    // decoded each time, because that is what produces the scores for the next word.
+    int common = 0;
+    while (common < (int) g_cachedTokens.size() && common < count &&
+           g_cachedTokens[common] == tokens[common]) {
+        common++;
+    }
+    if (common == count) common--;
+    if (!llama_memory_seq_rm(memory, 0, common, -1)) {
+        llama_memory_clear(memory, true);
+        common = 0;
+    }
+    g_cachedTokens.assign(tokens.begin(), tokens.begin() + common);
+
+    llama_sampler *sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(sampler, llama_sampler_init_top_k(40));
+    llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.95f, 1));
+    llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.2f));
+    llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+
+    std::string out;
+    llama_token next;  // declared outside the loop: the batch points at it
+    llama_batch batch = llama_batch_get_one(tokens.data() + common, count - common);
+    double promptMs = 0;
+    int generated = 0;
+    bool ok = true;
+    for (int i = 0; i < maxTokens && !g_cancel; i++) {
+        if (llama_decode(g_ctx, batch) != 0) {
+            ok = false;
+            break;
+        }
+        if (i == 0) {
+            promptMs = elapsedMs(startedAt);
+            g_cachedTokens.assign(tokens.begin(), tokens.end());
+        }
+        next = llama_sampler_sample(sampler, g_ctx, -1);
+        if (llama_vocab_is_eog(vocab, next)) break;
+
+        char piece[64];
+        int n = llama_token_to_piece(vocab, next, piece, sizeof(piece), 0, false);
+        if (n > 0) out.append(piece, n);
+        generated++;
+
+        batch = llama_batch_get_one(&next, 1);
+    }
+    llama_sampler_free(sampler);
+
+    // Drop the generated words from memory so the next request starts from the prompt.
+    if (!ok || !llama_memory_seq_rm(memory, 0, count, -1)) {
+        llama_memory_clear(memory, true);
+        g_cachedTokens.clear();
+    }
+
+    g_lastTimings = "prompt=" + std::to_string(count) + " tokens (" + std::to_string(count - common) +
+                    " new) in " + std::to_string((int) promptMs) + " ms, generated=" +
+                    std::to_string(generated) + " tokens, total=" + std::to_string((int) elapsedMs(startedAt)) + " ms";
+
+    jbyteArray result = env->NewByteArray((jsize) out.size());
+    env->SetByteArrayRegion(result, 0, (jsize) out.size(), reinterpret_cast<const jbyte *>(out.data()));
+    return result;
 }
