@@ -19,6 +19,9 @@ object LlamaNative {
 
     external fun modelInfo(): String
 
+    /** How many tokens are forbidden (Chinese and Japanese characters), for logs. */
+    external fun bannedTokenCount(): Int
+
     /** Asks the generation in progress to stop at the next word. Safe to call from any thread. */
     external fun cancel()
 

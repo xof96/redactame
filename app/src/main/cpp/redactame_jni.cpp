@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <string>
 #include <vector>
@@ -27,8 +28,36 @@ static llama_context *g_ctx = nullptr;
 // reuses the longest common prefix (the fixed instructions), so only the new text is read.
 static std::vector<llama_token> g_cachedTokens;
 
+// Tokens the model may never produce, see buildBannedTokens().
+static std::vector<llama_logit_bias> g_banned;
+
 static std::atomic<bool> g_cancel{false};
 static std::string g_lastTimings = "n/a";
+
+// The model sometimes slips into Chinese (for example "vendredi" became "周五。"). Redactame
+// only writes Spanish, French and English, so every token that can start a Chinese or
+// Japanese character is banned. In UTF-8 those characters (U+3000 to U+9FFF) begin with the
+// byte E3 to E9, and fullwidth forms (U+FF00 to U+FFEF) with EF BC or EF BD. No other
+// character used by the three languages starts with those bytes.
+static void buildBannedTokens() {
+    g_banned.clear();
+    const llama_vocab *vocab = llama_model_get_vocab(g_model);
+    const int32_t total = llama_vocab_n_tokens(vocab);
+    char piece[128];
+    for (llama_token token = 0; token < total; token++) {
+        int n = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
+        bool banned = false;
+        for (int i = 0; i < n && !banned; i++) {
+            unsigned char byte = (unsigned char) piece[i];
+            if (byte >= 0xE3 && byte <= 0xE9) banned = true;
+            if (byte == 0xEF && i + 1 < n) {
+                unsigned char next = (unsigned char) piece[i + 1];
+                banned = next == 0xBC || next == 0xBD;
+            }
+        }
+        if (banned) g_banned.push_back({token, -INFINITY});
+    }
+}
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_redactame_llm_LlamaNative_loadModel(JNIEnv *env, jobject, jstring path, jint nCtx, jint nThreads) {
@@ -55,6 +84,7 @@ Java_com_redactame_llm_LlamaNative_loadModel(JNIEnv *env, jobject, jstring path,
         return JNI_FALSE;
     }
     g_cachedTokens.clear();
+    buildBannedTokens();
     return JNI_TRUE;
 }
 
@@ -63,6 +93,11 @@ Java_com_redactame_llm_LlamaNative_unload(JNIEnv *, jobject) {
     if (g_ctx) { llama_free(g_ctx); g_ctx = nullptr; }
     if (g_model) { llama_model_free(g_model); g_model = nullptr; }
     g_cachedTokens.clear();
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_redactame_llm_LlamaNative_bannedTokenCount(JNIEnv *, jobject) {
+    return (jint) g_banned.size();
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -131,6 +166,8 @@ Java_com_redactame_llm_LlamaNative_generateBytes(JNIEnv *env, jobject, jbyteArra
     g_cachedTokens.assign(tokens.begin(), tokens.begin() + common);
 
     llama_sampler *sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(sampler, llama_sampler_init_logit_bias(
+        llama_vocab_n_tokens(vocab), (int32_t) g_banned.size(), g_banned.data()));
     llama_sampler_chain_add(sampler, llama_sampler_init_top_k(40));
     llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.95f, 1));
     llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.2f));
