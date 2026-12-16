@@ -1,12 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Input-method metadata referenced from the manifest. One English subtype for now;
-  language subtypes (and the ES/FR/EN target-language quick switch) come later, driven
-  by the domain's Language type rather than hardcoded here.
+  Input-method metadata referenced from the manifest. One Latin American Spanish subtype for now; the ES/FR/EN buttons in the toolbar choose the
+  language of the rewritten text, they are not keyboard layouts.
 -->
 <input-method xmlns:android="http://schemas.android.com/apk/res/android">
     <subtype
-        android:label="@string/subtype_label_en"
-        android:imeSubtypeLocale="en_US"
+        android:label="@string/subtype_label_es_419"
+        android:imeSubtypeLocale="es_419"
         android:imeSubtypeMode="keyboard" />
 </input-method>
